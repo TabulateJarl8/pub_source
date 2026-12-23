@@ -72,7 +72,15 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, token, File, Item, Visibility};
+use syn::{File, Token, fold::Fold, parse_macro_input, spanned::Spanned};
+
+struct MakePublic;
+
+impl Fold for MakePublic {
+    fn fold_visibility(&mut self, i: syn::Visibility) -> syn::Visibility {
+        syn::Visibility::Public(Token![pub](i.span()))
+    }
+}
 
 /// Recursively makes all top level items in a source public.
 ///
@@ -125,65 +133,10 @@ use syn::{parse_macro_input, token, File, Item, Visibility};
 #[proc_macro]
 pub fn make_public(input: TokenStream) -> TokenStream {
     let mut ast = parse_macro_input!(input as File);
-    ast.items.iter_mut().for_each(make_item_public);
+    ast.items = ast
+        .items
+        .into_iter()
+        .map(|i| MakePublic.fold_item(i))
+        .collect();
     quote! { #ast }.into()
-}
-
-fn make_item_public(item: &mut Item) {
-    let p = Visibility::Public(token::Pub::default());
-
-    match item {
-        Item::Fn(func) => func.vis = p.clone(),
-        Item::Mod(m) => {
-            m.vis = p.clone();
-            if let Some((_, items)) = &mut m.content {
-                items.iter_mut().for_each(make_item_public);
-            }
-        }
-        Item::Struct(s) => {
-            s.vis = p.clone();
-            s.fields.iter_mut().for_each(|f| f.vis = p.clone());
-        }
-        Item::Impl(i) => {
-            if i.trait_.is_none() {
-                // only make non-trait impls public
-                i.items.iter_mut().for_each(|item| match item {
-                    syn::ImplItem::Const(impl_item_const) => {
-                        impl_item_const.vis = p.clone();
-                    }
-                    syn::ImplItem::Fn(impl_item_fn) => impl_item_fn.vis = p.clone(),
-
-                    // impl-associated types are unstable
-                    #[cfg(feature = "unstable")]
-                    syn::ImplItem::Type(impl_item_type) => impl_item_type.vis = p.clone(),
-
-                    _ => (),
-                });
-            }
-        }
-        Item::Const(item_const) => item_const.vis = p.clone(),
-        Item::Enum(item_enum) => item_enum.vis = p.clone(),
-        Item::Static(item_static) => item_static.vis = p.clone(),
-        Item::Trait(item_trait) => item_trait.vis = p.clone(),
-        Item::Type(item_type) => item_type.vis = p.clone(),
-        Item::Union(item_union) => {
-            item_union.vis = p.clone();
-            item_union
-                .fields
-                .named
-                .iter_mut()
-                .for_each(|f| f.vis = p.clone());
-        }
-
-        // trait aliases are unstable
-        #[cfg(feature = "unstable")]
-        Item::TraitAlias(item_trait_alias) => item_trait_alias.vis = p.clone(),
-
-        Item::Macro(_)
-        | Item::ForeignMod(_)
-        | Item::Use(_)
-        | Item::Verbatim(_)
-        | Item::ExternCrate(_)
-        | _ => (),
-    }
 }
